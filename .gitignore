@@ -6,4 +6,7 @@ prisma.config.js
 prisma.config.js.map
 /docs/
 /tests/
+!/tests/
+!/tests/livestreams.test.mjs
+!/tests/notifications.test.mjs
 /scripts/.bulk-test-posts-state/

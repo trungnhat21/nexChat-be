@@ -1,5 +1,6 @@
 import { Injectable, ServiceUnavailableException } from "@nestjs/common";
-import { AccessToken, EgressClient, WebhookReceiver } from "livekit-server-sdk";
+import { randomUUID } from "node:crypto";
+import { AccessToken, EgressClient, RoomServiceClient, WebhookReceiver } from "livekit-server-sdk";
 import { makeRecordingOutput, type EgressStorageSettings } from "./livekit.recording.js";
 
 const TOKEN_TTL_SECONDS = 10 * 60;
@@ -48,6 +49,40 @@ export class LiveKitService {
             canPublishData: true,
         });
         return { token: await accessToken.toJwt(), expiresIn: TOKEN_TTL_SECONDS, url: this.url! };
+    }
+
+    async issueLivestreamToken(room: string, userId: string, name: string, role: "host" | "viewer") {
+        this.assertConfigured();
+        const identity = role === "host" ? `host-${userId}` : `viewer-${userId}-${randomUUID()}`;
+        const accessToken = new AccessToken(this.apiKey!, this.apiSecret!, {
+            identity,
+            name: name.slice(0, 128),
+            metadata: JSON.stringify({ userId, role }),
+            ttl: 60 * 60,
+        });
+        accessToken.addGrant({
+            roomJoin: true,
+            room,
+            canPublish: role === "host",
+            canSubscribe: true,
+            canPublishData: role === "host",
+        });
+        return { token: await accessToken.toJwt(), expiresIn: 60 * 60, url: this.url!, identity };
+    }
+
+    async createLivestreamRoom(roomName: string) {
+        const client = new RoomServiceClient(this.serverApiUrl(), this.apiKey!, this.apiSecret!);
+        return client.createRoom({ name: roomName, emptyTimeout: 60, departureTimeout: 30 });
+    }
+
+    async listRoomParticipants(roomName: string) {
+        const client = new RoomServiceClient(this.serverApiUrl(), this.apiKey!, this.apiSecret!);
+        return client.listParticipants(roomName);
+    }
+
+    async deleteLivestreamRoom(roomName: string) {
+        const client = new RoomServiceClient(this.serverApiUrl(), this.apiKey!, this.apiSecret!);
+        return client.deleteRoom(roomName);
     }
 
     private serverApiUrl(): string {

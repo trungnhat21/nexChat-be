@@ -5,6 +5,7 @@ import type { AuthenticatedRequest } from "../auth/auth.types.js";
 import { parseCallId } from "../calls/calls.validation.js";
 import { LiveKitService } from "../livekit/livekit.service.js";
 import { RecordingsService } from "./recordings.service.js";
+import { LivestreamsService } from "../livestreams/livestreams.service.js";
 
 @Controller("api/calls/:callId")
 @UseGuards(AuthGuard)
@@ -40,7 +41,7 @@ export class RecordingsController {
 
 @Controller("api/webhooks/livekit")
 export class LiveKitWebhookController {
-  constructor(private readonly recordings: RecordingsService, private readonly livekit: LiveKitService) {}
+  constructor(private readonly recordings: RecordingsService, private readonly livestreams: LivestreamsService, private readonly livekit: LiveKitService) {}
 
   @Post()
   async receive(@Req() req: Request) {
@@ -53,6 +54,8 @@ export class LiveKitWebhookController {
       if (error instanceof HttpException && error.getStatus() >= 500) throw error;
       throw new UnauthorizedException("Invalid LiveKit webhook signature.");
     }
-    return this.recordings.processWebhook(event);
+    const recordingResult = await this.recordings.processWebhook(event);
+    const livestreamResult = await this.livestreams.processWebhook(event);
+    return { success: true, recording: recordingResult, livestream: livestreamResult };
   }
 }
