@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { PostStorageService } from "./post-storage.service.js";
+import { RecordingStorageService } from "../recordings/recording-storage.service.js";
 import { POST_LIMITS, type PostView, type PostMutation, type StoredMedia, type UploadedMedia, type GetPostsDto, type PostSort, type PostPeriod, type FeedRandomizationSession } from "./posts.types.js";
 import { buildFeedRandomizationPlan, encodeFeedRandomizationCursor, encodeFeedRandomizationSession, validateMedia } from "./posts.validation.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
@@ -18,7 +19,7 @@ type PostRow = Prisma.postsGetPayload<{ include: typeof postInclude }>;
 @Injectable()
 export class PostsService {
     private readonly logger = new Logger(PostsService.name);
-    constructor(private readonly prisma: PrismaService, private readonly storage: PostStorageService, private readonly notifications: NotificationsService) {}
+    constructor(private readonly prisma: PrismaService, private readonly storage: PostStorageService, private readonly recordingStorage: RecordingStorageService, private readonly notifications: NotificationsService) {}
 
     private publishPostNotifications(authorId: bigint, postId: bigint, privacy: PostMutation["privacy"]) {
         void this.notifications.notifyPostPublished(authorId, postId, privacy).catch(error => this.logger.error("Failed to notify post audience", error));
@@ -320,7 +321,9 @@ export class PostsService {
             likes: reactions.find(reaction => reaction.target_id === row.id)?._count._all ?? 0,
             comments: row._count.comments,
             media: await Promise.all(attachments.filter(file => file.owner_id === row.id).map(async file => ({
-                id: file.id.toString(), url: await this.storage.url(file.file_url, file.file_type),
+                id: file.id.toString(), url: file.file_url.startsWith("recordings/")
+                    ? await this.recordingStorage.playbackUrl(file.file_url, file.file_type || "video/mp4", 300)
+                    : await this.storage.url(file.file_url, file.file_type),
                 type: file.file_type ?? "application/octet-stream", name: file.file_name ?? "media", size: Number(file.file_size ?? 0),
             }))),
             groupId: row.group_id ? row.group_id.toString() : null,

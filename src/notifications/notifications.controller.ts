@@ -11,6 +11,7 @@ import {
 import type { Response } from "express";
 import { AuthGuard } from "../auth/auth.guard.js";
 import type { AuthenticatedRequest } from "../auth/auth.types.js";
+import { PostStorageService } from "../posts/post-storage.service.js";
 import { NotificationsService } from "./notifications.service.js";
 
 function parseNotificationId(value: string): bigint | null {
@@ -22,7 +23,7 @@ function parseNotificationId(value: string): bigint | null {
 @Controller("api/notifications")
 @UseGuards(AuthGuard)
 export class NotificationsController {
-    constructor(private readonly notificationsService: NotificationsService) {}
+    constructor(private readonly notificationsService: NotificationsService, private readonly storage: PostStorageService) {}
 
     @Get()
     async getNotifications(
@@ -34,8 +35,13 @@ export class NotificationsController {
                 this.notificationsService.getNotifications(request.userId!),
                 this.notificationsService.getUnreadCount(request.userId!),
             ]);
-            const data = notifications.map((notification) => {
+            const data = await Promise.all(notifications.map(async (notification) => {
                 const actor = notification.users_notifications_actor_idTousers;
+                let avatar = actor?.avatar ?? null;
+                if (avatar?.startsWith("profiles/")) {
+                    try { avatar = await this.storage.url(avatar, null); }
+                    catch { avatar = null; }
+                }
                 return {
                     id: notification.id.toString(),
                     type: notification.type,
@@ -46,10 +52,11 @@ export class NotificationsController {
                         ? {
                             ...actor,
                             id: actor.id.toString(),
+                            avatar,
                         }
                         : null,
                 };
-            });
+            }));
 
             return response.status(200).json({
                 success: true,

@@ -149,6 +149,60 @@ model livekit_webhook_events {
   @@index([egress_id, processed_at, event_created_at], map: "idx_livekit_webhooks_pending")
 }
 
+model livestreams {
+  id            BigInt                     @id @default(autoincrement()) @db.UnsignedBigInt
+  host_id       BigInt                     @db.UnsignedBigInt
+  room_name     String                     @unique(map: "uq_livestream_room") @db.VarChar(128)
+  title         String                     @db.VarChar(120)
+  description   String?                    @db.Text
+  visibility    livestream_visibility      @default(public)
+  status        livestream_status          @default(starting)
+  started_at    DateTime?                  @db.DateTime(0)
+  ended_at      DateTime?                  @db.DateTime(0)
+  created_at    DateTime                   @default(now()) @db.DateTime(0)
+  updated_at    DateTime                   @default(now()) @db.DateTime(0)
+  chat_messages livestream_chat_messages[]
+  recording     livestream_recordings?
+  host          users                      @relation(fields: [host_id], references: [id], onDelete: Cascade, map: "fk_livestreams_host")
+
+  @@index([status, visibility, created_at], map: "idx_livestreams_discovery")
+  @@index([host_id, status, created_at], map: "idx_livestreams_host_state")
+}
+
+model livestream_recordings {
+  id                   BigInt                      @id @default(autoincrement()) @db.UnsignedBigInt
+  livestream_id        BigInt                      @unique(map: "uq_livestream_recording_stream") @db.UnsignedBigInt
+  egress_id            String?                     @unique(map: "uq_livestream_recording_egress") @db.VarChar(128)
+  object_key           String                      @unique(map: "uq_livestream_recording_object") @db.VarChar(512)
+  status               livestream_recording_status @default(starting)
+  file_size            BigInt?                     @db.UnsignedBigInt
+  duration_ms          BigInt?                     @db.UnsignedBigInt
+  started_at           DateTime?                   @db.DateTime(0)
+  completed_at         DateTime?                   @db.DateTime(0)
+  last_egress_event_at DateTime?                   @db.DateTime(0)
+  last_error           String?                     @db.VarChar(500)
+  post_id              BigInt?                     @unique(map: "uq_livestream_recording_post") @db.UnsignedBigInt
+  created_at           DateTime                    @default(now()) @db.DateTime(0)
+  updated_at           DateTime                    @default(now()) @db.DateTime(0)
+  post                 posts?                      @relation(fields: [post_id], references: [id], map: "fk_livestream_recording_post")
+  livestream           livestreams                 @relation(fields: [livestream_id], references: [id], onDelete: Cascade, map: "fk_livestream_recording_stream")
+
+  @@index([status, updated_at], map: "idx_livestream_recording_state")
+}
+
+model livestream_chat_messages {
+  id            BigInt      @id @default(autoincrement()) @db.UnsignedBigInt
+  livestream_id BigInt      @db.UnsignedBigInt
+  sender_id     BigInt      @db.UnsignedBigInt
+  content       String      @db.VarChar(500)
+  created_at    DateTime    @default(now()) @db.DateTime(0)
+  sender        users       @relation(fields: [sender_id], references: [id], onDelete: Cascade, map: "fk_livestream_chat_sender")
+  livestream    livestreams @relation(fields: [livestream_id], references: [id], onDelete: Cascade, map: "fk_livestream_chat_stream")
+
+  @@index([livestream_id, created_at, id], map: "idx_livestream_chat_history")
+  @@index([sender_id, created_at], map: "idx_livestream_chat_sender")
+}
+
 model conversations {
   id                   BigInt                 @id @default(autoincrement()) @db.UnsignedBigInt
   type                 conversations_type     @default(direct)
@@ -318,24 +372,25 @@ model notifications {
 }
 
 model posts {
-  id              BigInt               @id @default(autoincrement()) @db.UnsignedBigInt
-  user_id         BigInt               @db.UnsignedBigInt
-  content         String?              @db.Text
-  privacy         posts_privacy        @default(public)
-  created_at      DateTime             @default(now()) @db.DateTime(0)
-  updated_at      DateTime             @default(now()) @db.DateTime(0)
-  deleted_at      DateTime?            @db.DateTime(0)
-  shared_post_id  BigInt?              @db.UnsignedBigInt
-  is_repost       Boolean              @default(false)
-  approval_status post_approval_status @default(PUBLISHED)
-  group_id        BigInt?              @db.UnsignedBigInt
-  post_type       posts_post_type      @default(post)
-  comments        comments[]
-  groups          groups?              @relation("GroupPosts", fields: [group_id], references: [id], map: "fk_posts_group")
-  original        posts?               @relation("PostReposts", fields: [shared_post_id], references: [id], onUpdate: NoAction, map: "fk_posts_original")
-  reposts         posts[]              @relation("PostReposts")
-  users           users                @relation(fields: [user_id], references: [id], onDelete: Cascade, map: "fk_posts_user")
-  saved_posts     saved_posts[]
+  id                   BigInt                 @id @default(autoincrement()) @db.UnsignedBigInt
+  user_id              BigInt                 @db.UnsignedBigInt
+  content              String?                @db.Text
+  privacy              posts_privacy          @default(public)
+  created_at           DateTime               @default(now()) @db.DateTime(0)
+  updated_at           DateTime               @default(now()) @db.DateTime(0)
+  deleted_at           DateTime?              @db.DateTime(0)
+  shared_post_id       BigInt?                @db.UnsignedBigInt
+  is_repost            Boolean                @default(false)
+  approval_status      post_approval_status   @default(PUBLISHED)
+  group_id             BigInt?                @db.UnsignedBigInt
+  post_type            posts_post_type        @default(post)
+  comments             comments[]
+  livestream_recording livestream_recordings?
+  groups               groups?                @relation("GroupPosts", fields: [group_id], references: [id], map: "fk_posts_group")
+  original             posts?                 @relation("PostReposts", fields: [shared_post_id], references: [id], onUpdate: NoAction, map: "fk_posts_original")
+  reposts              posts[]                @relation("PostReposts")
+  users                users                  @relation(fields: [user_id], references: [id], onDelete: Cascade, map: "fk_posts_user")
+  saved_posts          saved_posts[]
 
   @@index([shared_post_id], map: "idx_posts_original")
   @@index([created_at], map: "idx_posts_created_at")
@@ -430,6 +485,8 @@ model users {
   friendships_friendships_requester_idTousers friendships[]               @relation("friendships_requester_idTousers")
   group_memberships                           group_members[]             @relation("GroupMemberships")
   groups_created                              groups[]                    @relation("GroupCreator")
+  livestream_chat_messages                    livestream_chat_messages[]
+  hosted_livestreams                          livestreams[]
   message_reads                               message_reads[]
   messages                                    messages[]
   notifications_notifications_actor_idTousers notifications[]             @relation("notifications_actor_idTousers")
@@ -626,6 +683,28 @@ enum group_member_status {
   JOINED
   PENDING
   BANNED
+}
+
+enum livestream_visibility {
+  public
+  friends
+  private
+}
+
+enum livestream_status {
+  starting
+  live
+  ended
+  failed
+}
+
+enum livestream_recording_status {
+  starting
+  active
+  stopping
+  stop_failed
+  completed
+  failed
 }
 
 enum post_approval_status {

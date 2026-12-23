@@ -6,6 +6,8 @@ import type { JwtPayload } from "../auth/auth.types.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { verifyAccessToken } from "../utils/token.js";
 import { isOriginAllowed } from "../utils/cors.js";
+import { LiveKitService } from "../livekit/livekit.service.js";
+import { PostStorageService } from "../posts/post-storage.service.js";
 
 const HEARTBEAT_TTL_MS = 75_000;
 const TYPING_TTL_MS = 5_000;
@@ -32,7 +34,7 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     private readonly typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly emittedCallEvents = new Map<string, number>();
 
-    constructor(private readonly auth: AuthService, private readonly prisma: PrismaService) {
+    constructor(private readonly auth: AuthService, private readonly prisma: PrismaService, private readonly livekit: LiveKitService, private readonly storage?: PostStorageService) {
     }
 
     onModuleDestroy() {
@@ -66,6 +68,13 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
             client.on("message:read", (data: unknown, acknowledge?: (result: unknown) => void) => {
                 void this.markRead(client, data, acknowledge).catch(() => acknowledge?.({ success: false, readIds: [] }));
             });
+            client.on("livestream:join", (data: unknown, acknowledge?: (result: unknown) => void) => {
+                void this.joinLivestream(client, data).then(result => acknowledge?.(result)).catch(() => acknowledge?.({ success: false }));
+            });
+            client.on("livestream:leave", (data: unknown) => void this.leaveLivestream(client, data).catch(() => undefined));
+            client.on("livestream:chat:send", (data: unknown, acknowledge?: (result: unknown) => void) => {
+                void this.sendLivestreamChat(client, data).then(result => acknowledge?.(result)).catch(() => acknowledge?.({ success: false }));
+            });
             if (!wasOnline) await this.emitPresence(key, true);
             // The client can emit `presence:watch` as soon as Socket.IO fires
             // `connect`, before this asynchronous authentication handler has
@@ -85,6 +94,8 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
         sessions?.delete(client.id);
         if (sessions?.size === 0) this.sessions.delete(userId);
         await this.removeSocketTyping(client, userId);
+        const liveStreams = Array.isArray(client.data.liveStreamIds) ? [...client.data.liveStreamIds] as string[] : [];
+        for (const streamId of liveStreams) await this.leaveLivestream(client, { livestreamId: streamId });
         if (wasOnline && !this.hasActiveSessions(userId)) await this.emitPresence(userId, false);
     }
 
@@ -113,6 +124,21 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
 
     notifyMessageStatus(userId: bigint | string, payload: unknown) {
         this.server?.to(this.userRoom(userId)).emit("message:status", payload);
+    }
+
+    notifyLivestreamStarted(hostId: bigint | string, payload: unknown) {
+        this.server?.to(this.userRoom(hostId)).emit("livestream:started", payload);
+        // Broadcast only a content-free invalidation hint; clients must fetch the authorized list.
+        this.server?.emit("livestream:discovery:changed");
+    }
+
+    notifyLivestreamEnded(hostId: bigint | string, payload: unknown) {
+        this.server?.to(this.userRoom(hostId)).emit("livestream:ended", payload);
+        this.server?.emit("livestream:discovery:changed");
+    }
+
+    notifyLivestreamRoom(livestreamId: bigint | string, event: string, payload: unknown) {
+        this.server?.to(this.livestreamRoom(livestreamId)).emit(event, payload);
     }
 
     async notifyCallStarted(callId: bigint, actorId: bigint): Promise<void> {
@@ -464,7 +490,106 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
         if (updated.count) this.notifyMessageStatus(peer, { conversationId: conversationId.toString(), messageId: messageId.toString(), status: "delivered", deliveredAt: deliveredAt.toISOString() });
     }
 
+    private parseLivestreamId(data: unknown): bigint | null {
+        if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+        const value = (data as Record<string, unknown>).livestreamId;
+        if (typeof value !== "string" || !/^[1-9]\d{0,19}$/.test(value)) return null;
+        const id = BigInt(value);
+        return id <= 18446744073709551615n ? id : null;
+    }
+
+    private async canJoinLivestream(userId: bigint, hostId: bigint, visibility: string): Promise<boolean> {
+        if (userId === hostId) return true;
+        if (visibility === "private") return false;
+        const low = userId < hostId ? userId : hostId;
+        const high = userId < hostId ? hostId : userId;
+        const [blocked, accepted] = await Promise.all([
+            this.prisma.friendships.findFirst({ where: { user_low_id: low, user_high_id: high, status: "blocked" }, select: { id: true } }),
+            visibility === "friends"
+                ? this.prisma.friendships.findFirst({ where: { user_low_id: low, user_high_id: high, status: "accepted" }, select: { id: true } })
+                : Promise.resolve(null),
+        ]);
+        return !blocked && (visibility === "public" || Boolean(accepted));
+    }
+
+    private async joinLivestream(client: Socket, data: unknown) {
+        const userText = this.socketUserId(client);
+        const id = this.parseLivestreamId(data);
+        if (!userText || !id) return { success: false };
+        const userId = BigInt(userText);
+        const stream = await this.prisma.livestreams.findUnique({ where: { id }, select: { id: true, room_name: true, host_id: true, visibility: true, status: true } });
+        if (!stream || stream.status !== "live" || !(await this.canJoinLivestream(userId, stream.host_id, stream.visibility))) return { success: false };
+        const room = this.livestreamRoom(id);
+        await client.join(room);
+        const joined = Array.isArray(client.data.liveStreamIds) ? client.data.liveStreamIds as string[] : [];
+        if (!joined.includes(id.toString())) joined.push(id.toString());
+        client.data.liveStreamIds = joined;
+        client.emit("livestream:status", { livestreamId: id.toString(), status: "live" });
+        await this.emitLivestreamViewerCount(stream.id, stream.host_id, stream.room_name, "livestream:viewer-joined");
+        return { success: true };
+    }
+
+    private async leaveLivestream(client: Socket, data: unknown) {
+        const userText = this.socketUserId(client);
+        const id = this.parseLivestreamId(data);
+        if (!userText || !id) return;
+        const joined = Array.isArray(client.data.liveStreamIds) ? client.data.liveStreamIds as string[] : [];
+        if (!joined.includes(id.toString())) return;
+        joined.splice(joined.indexOf(id.toString()), 1);
+        client.data.liveStreamIds = joined;
+        await client.leave(this.livestreamRoom(id));
+        const stream = await this.prisma.livestreams.findUnique({ where: { id }, select: { id: true, host_id: true, room_name: true, status: true } });
+        if (stream?.status === "live") await this.emitLivestreamViewerCount(stream.id, stream.host_id, stream.room_name, "livestream:viewer-left");
+    }
+
+    private async emitLivestreamViewerCount(id: bigint, hostId: bigint, roomName: string, eventName: "livestream:viewer-joined" | "livestream:viewer-left") {
+        try {
+            const participants = await this.livekit.listRoomParticipants(roomName);
+            const viewerCount = participants.filter(participant => participant.identity !== `host-${hostId}`).length;
+            const payload = { livestreamId: id.toString(), viewerCount };
+            this.server?.to(this.livestreamRoom(id)).emit(eventName, payload);
+            this.server?.to(this.livestreamRoom(id)).emit("livestream:viewer-count", payload);
+        } catch { /* LiveKit webhook events can refresh the count after a transient API failure. */ }
+    }
+
+    private async sendLivestreamChat(client: Socket, data: unknown) {
+        const userText = this.socketUserId(client);
+        const id = this.parseLivestreamId(data);
+        if (!userText || !id || !data || typeof data !== "object" || Array.isArray(data)) return { success: false };
+        const contentValue = (data as Record<string, unknown>).content;
+        if (typeof contentValue !== "string") return { success: false };
+        const content = contentValue.trim();
+        if (!content || content.length > 500 || !client.rooms.has(this.livestreamRoom(id))) return { success: false };
+        const userId = BigInt(userText);
+        const stream = await this.prisma.livestreams.findUnique({ where: { id }, select: { id: true, host_id: true, visibility: true, status: true } });
+        if (!stream || stream.status !== "live" || !(await this.canJoinLivestream(userId, stream.host_id, stream.visibility))) return { success: false };
+        const message = await this.prisma.livestream_chat_messages.create({
+            data: { livestream_id: id, sender_id: userId, content },
+            include: { sender: { select: { id: true, user_name: true, first_name: true, last_name: true, avatar: true } } },
+        });
+        const payload = {
+            livestreamId: id.toString(), id: message.id.toString(), content: message.content, createdAt: message.created_at.toISOString(),
+            sender: {
+                id: message.sender.id.toString(),
+                name: [message.sender.last_name, message.sender.first_name].filter(Boolean).join(" ") || message.sender.user_name || "Người dùng NexChat",
+                avatar: await this.livestreamAvatar(message.sender.avatar),
+            },
+        };
+        this.server?.to(this.livestreamRoom(id)).emit("livestream:chat:new", payload);
+        return { success: true, message: payload };
+    }
+
     private userRoom(userId: bigint | string) {
         return `user:${userId.toString()}`;
+    }
+
+    private livestreamRoom(id: bigint | string) {
+        return `livestream:${id.toString()}`;
+    }
+
+    private async livestreamAvatar(value: string | null): Promise<string | null> {
+        if (!value) return null;
+        if (!value.startsWith("profiles/")) return value;
+        try { return this.storage ? await this.storage.url(value, null, 300) : null; } catch { return null; }
     }
 }

@@ -14,6 +14,7 @@ import { MessagingModule } from "./messaging/messaging.module.js";
 import { StoriesModule } from "./stories/stories.module.js";
 import { CallsModule } from "./calls/calls.module.js";
 import { SearchModule } from "./search/search.module.js";
+import { LivestreamsModule } from "./livestreams/livestreams.module.js";
 import { HealthController } from "./health/health.controller.js";
 
 @Module({
@@ -36,6 +37,7 @@ import { HealthController } from "./health/health.controller.js";
         StoriesModule,
         CallsModule,
         SearchModule,
+        LivestreamsModule,
     ],
 })
 export class AppModule {}
