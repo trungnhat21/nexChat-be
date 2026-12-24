@@ -154,7 +154,7 @@ test("verified webhook processing is idempotent and ignores older events after c
   };
   const service = new RecordingsService({ $transaction: callback => callback(tx) }, {}, {});
   const ended = {
-    id: "123e4567-e89b-42d3-a456-426614174000", event: "egress_ended", createdAt: 1000n,
+    id: "EV_4zFrVsxydZoY", event: "egress_ended", createdAt: 1000n,
     egressInfo: { egressId: "egress-1", status: EgressStatus.EGRESS_COMPLETE, startedAt: 900_000_000_000n, endedAt: 1_000_000_000_000n, fileResults: [{ size: 1024n, duration: 5_000_000_000n }] },
   };
   assert.deepEqual(await service.processWebhook(ended), { success: true, pending: false });
@@ -162,7 +162,7 @@ test("verified webhook processing is idempotent and ignores older events after c
   assert.equal(current.file_size, 1024n);
   assert.equal(current.duration_ms, 5000n);
   assert.deepEqual(await service.processWebhook(ended), { success: true, duplicate: true });
-  const oldStarted = { ...ended, id: "223e4567-e89b-42d3-a456-426614174000", event: "egress_started", createdAt: 900n, egressInfo: { ...ended.egressInfo, status: EgressStatus.EGRESS_ACTIVE } };
+  const oldStarted = { ...ended, id: "EV_olderStarted1", event: "egress_started", createdAt: 900n, egressInfo: { ...ended.egressInfo, status: EgressStatus.EGRESS_ACTIVE } };
   await service.processWebhook(oldStarted);
   assert.equal(current.status, "completed");
 });

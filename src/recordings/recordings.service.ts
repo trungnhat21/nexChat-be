@@ -17,7 +17,9 @@ import { RecordingStorageService } from "./recording-storage.service.js";
 
 const TERMINAL_RECORDING_STATUSES = ["completed", "failed", "deleted", "delete_failed"] as const;
 const PENDING_OR_ACTIVE_STATUSES = ["starting", "active", "stopping", "stop_failed"] as const;
-const WEBHOOK_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// LiveKit webhook IDs are opaque IDs (for example, EV_zaKjsi5Lr6rK), not UUIDs.
+// Keep validation aligned with the existing CHAR(36) database column.
+const WEBHOOK_ID = /^[A-Za-z0-9_-]{1,36}$/;
 const STORAGE_TTL_MS = 24 * 60 * 60 * 1000;
 const STOP_RETRY_MS = 60 * 1000;
 const STALE_START_MS = 2 * 60 * 1000;
@@ -301,7 +303,7 @@ export class RecordingsService implements OnModuleInit, OnModuleDestroy {
     }
 
     async processWebhook(event: WebhookEvent) {
-        if (!WEBHOOK_UUID.test(event.id)) throw new ConflictException("LiveKit webhook event ID is invalid.");
+        if (typeof event.id !== "string" || !WEBHOOK_ID.test(event.id)) throw new ConflictException("LiveKit webhook event ID is invalid.");
         if (!event.event.startsWith("egress_")) return { success: true, ignored: true };
         const info = event.egressInfo;
         if (!info?.egressId) throw new ConflictException("LiveKit Egress webhook is missing its Egress ID.");
