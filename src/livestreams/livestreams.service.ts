@@ -429,7 +429,7 @@ export class LivestreamsService implements OnModuleInit, OnModuleDestroy {
             if (stream) {
                 const post = await tx.posts.create({ data: {
                     user_id: stream.host_id,
-                    content: [`Buá»•i phÃ¡t trá»±c tiáº¿p: ${stream.title}`, stream.description].filter(Boolean).join("\n\n"),
+                    content: [`Buổi phát trực tiếp: ${stream.title}`, stream.description].filter(Boolean).join("\n\n"),
                     privacy: stream.visibility as "public" | "friends" | "private",
                     post_type: "video",
                     approval_status: "PUBLISHED",
