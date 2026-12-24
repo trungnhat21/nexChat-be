@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpException, Param, Post, Req, UnauthorizedException, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, HttpException, Logger, Param, Post, Req, UnauthorizedException, UseGuards } from "@nestjs/common";
 import type { Request } from "express";
 import { AuthGuard } from "../auth/auth.guard.js";
 import type { AuthenticatedRequest } from "../auth/auth.types.js";
@@ -41,21 +41,38 @@ export class RecordingsController {
 
 @Controller("api/webhooks/livekit")
 export class LiveKitWebhookController {
+  private readonly logger = new Logger(LiveKitWebhookController.name);
+
   constructor(private readonly recordings: RecordingsService, private readonly livestreams: LivestreamsService, private readonly livekit: LiveKitService) {}
 
   @Post()
   async receive(@Req() req: Request) {
-    if (!req.is("application/webhook+json")) throw new BadRequestException("LiveKit webhook content type is required.");
-    if (!Buffer.isBuffer(req.body)) throw new BadRequestException("LiveKit webhook raw body is unavailable.");
+    const contentType = req.header("content-type") ?? "missing";
+    if (!req.is("application/webhook+json")) {
+      this.logger.warn(`Rejected LiveKit webhook request: unexpected content type (${contentType}).`);
+      throw new BadRequestException("LiveKit webhook content type is required.");
+    }
+    if (!Buffer.isBuffer(req.body)) {
+      this.logger.error("Rejected LiveKit webhook request: raw body is unavailable.");
+      throw new BadRequestException("LiveKit webhook raw body is unavailable.");
+    }
     let event;
     try {
       event = await this.livekit.verifyWebhook(req.body.toString("utf8"), req.header("authorization"));
     } catch (error) {
       if (error instanceof HttpException && error.getStatus() >= 500) throw error;
+      this.logger.warn("Rejected LiveKit webhook request: signature verification failed.");
       throw new UnauthorizedException("Invalid LiveKit webhook signature.");
     }
-    const recordingResult = await this.recordings.processWebhook(event);
-    const livestreamResult = await this.livestreams.processWebhook(event);
-    return { success: true, recording: recordingResult, livestream: livestreamResult };
+    this.logger.log(`Verified LiveKit webhook event: ${event.event} (${event.id}).`);
+    try {
+      const recordingResult = await this.recordings.processWebhook(event);
+      const livestreamResult = await this.livestreams.processWebhook(event);
+      this.logger.log(`Processed LiveKit webhook event: ${event.event} (${event.id}).`);
+      return { success: true, recording: recordingResult, livestream: livestreamResult };
+    } catch (error) {
+      this.logger.error(`Failed to process LiveKit webhook event: ${event.event} (${event.id}).`, error instanceof Error ? error.stack : undefined);
+      throw error;
+    }
   }
 }
